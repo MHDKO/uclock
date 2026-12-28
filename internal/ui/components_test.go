@@ -25,6 +25,10 @@ func TestParseAndCycleThemes(t *testing.T) {
 		{"crimson", ThemeCrimson, true},
 		{"red", ThemeCrimson, true},
 		{"pomodoro", ThemeCrimson, true},
+		{"forest", ThemeForest, true},
+		{"green", ThemeForest, true},
+		{"emerald", ThemeForest, true},
+		{"todo", ThemeForest, true},
 		{"neon", "", false},
 	}
 	for _, tc := range cases {
@@ -43,8 +47,11 @@ func TestParseAndCycleThemes(t *testing.T) {
 	if got := ThemeLuna.Toggle(); got != ThemeCrimson {
 		t.Fatalf("Luna -> %q, want crimson", got)
 	}
-	if got := ThemeCrimson.Toggle(); got != ThemeMidnight {
-		t.Fatalf("Crimson -> %q, want midnight", got)
+	if got := ThemeCrimson.Toggle(); got != ThemeForest {
+		t.Fatalf("Crimson -> %q, want forest", got)
+	}
+	if got := ThemeForest.Toggle(); got != ThemeMidnight {
+		t.Fatalf("Forest -> %q, want midnight", got)
 	}
 }
 
@@ -131,7 +138,7 @@ func checkExactFrame(t *testing.T, label string, w, h int, out string) {
 }
 
 func TestAllScreensBoundsAcrossThemesAndSizes(t *testing.T) {
-	themes := []ThemeName{ThemeMidnight, ThemeTeal, ThemeLuna, ThemeCrimson}
+	themes := []ThemeName{ThemeMidnight, ThemeTeal, ThemeLuna, ThemeCrimson, ThemeForest}
 	sizes := []struct{ w, h int }{
 		{24, 9},
 		{44, 14},
@@ -145,7 +152,8 @@ func TestAllScreensBoundsAcrossThemesAndSizes(t *testing.T) {
 		{Number: "2", Label: "Timer", Desc: "Study countdown"},
 		{Number: "3", Label: "Pomodoro", Desc: "25m focus / 5m rest"},
 		{Number: "4", Label: "Alarm", Desc: "Scheduled alert"},
-		{Number: "5", Label: "Quit", Desc: "Exit uclock"},
+		{Number: "5", Label: "Todo", Desc: "Tasks & priorities"},
+		{Number: "6", Label: "Quit", Desc: "Exit uclock"},
 	}
 
 	for _, themeName := range themes {
@@ -188,6 +196,7 @@ func TestAllScreensBoundsAcrossThemesAndSizes(t *testing.T) {
 						Fraction:   0.75,
 						Phase:      ph,
 						SoundLabel: "bell.oga",
+						TaskTitle:  "Read chapter 4",
 						Help: []HelpKey{
 							{Key: "space", Desc: "start"},
 							{Key: "d", Desc: "duration"},
@@ -259,6 +268,65 @@ func TestAllScreensBoundsAcrossThemesAndSizes(t *testing.T) {
 					Help:         []HelpKey{{Key: "enter", Desc: "set"}, {Key: "esc", Desc: "cancel"}},
 				})
 				checkExactFrame(t, "pomodoro-edit/"+string(themeName), sz.w, sz.h, pomoEdit)
+
+				todoEmpty := RenderTodo(s, TodoView{
+					Width:     sz.w,
+					Height:    sz.h,
+					Mode:      TodoBrowse,
+					SortLabel: "IMPORTANCE",
+					Help:      []HelpKey{{Key: "a", Desc: "add"}, {Key: "esc", Desc: "back"}},
+				})
+				checkExactFrame(t, "todo-empty/"+string(themeName), sz.w, sz.h, todoEmpty)
+
+				todoList := RenderTodo(s, TodoView{
+					Width:  sz.w,
+					Height: sz.h,
+					Mode:   TodoBrowse,
+					Items: []TodoItem{
+						{Title: "Submit architecture report with updated benchmarks", Priority: "HIGH", High: true, Minutes: 45},
+						{Title: "Review lecture slides", Priority: "MED", Minutes: 25},
+						{Title: "Organize notes", Priority: "LOW", Low: true},
+						{Title: "Backup dotfiles", Done: true, Priority: "MED", Minutes: 10},
+						{Title: "Task 5", Priority: "LOW", Low: true},
+						{Title: "Task 6", Priority: "LOW", Low: true},
+						{Title: "Task 7", Priority: "LOW", Low: true},
+					},
+					Cursor:     3,
+					TotalCount: 7,
+					DoneCount:  1,
+					SortLabel:  "IMPORTANCE",
+					Help: []HelpKey{
+						{Key: "space", Desc: "check"},
+						{Key: "a", Desc: "add"},
+						{Key: "p", Desc: "prio"},
+						{Key: "f", Desc: "focus"},
+						{Key: "q", Desc: "quit"},
+					},
+				})
+				checkExactFrame(t, "todo-list/"+string(themeName), sz.w, sz.h, todoList)
+
+				todoForm := RenderTodo(s, TodoView{
+					Width:        sz.w,
+					Height:       sz.h,
+					Mode:         TodoAdd,
+					EditTitle:    "Finish lab report",
+					EditPriority: "HIGH",
+					EditMinutes:  30,
+					EditErr:      "task title cannot be empty",
+					Help:         []HelpKey{{Key: "tab", Desc: "priority"}, {Key: "enter", Desc: "save"}},
+				})
+				checkExactFrame(t, "todo-form/"+string(themeName), sz.w, sz.h, todoForm)
+
+				todoTimer := RenderTodo(s, TodoView{
+					Width:          sz.w,
+					Height:         sz.h,
+					Mode:           TodoSetTimer,
+					TimerTaskTitle: "Finish lab report",
+					TimerBuf:       "25",
+					TimerFresh:     true,
+					Help:           []HelpKey{{Key: "enter", Desc: "set"}, {Key: "esc", Desc: "cancel"}},
+				})
+				checkExactFrame(t, "todo-timer/"+string(themeName), sz.w, sz.h, todoTimer)
 
 				for _, sv := range []SoundView{
 					{Title: "TIMER SOUND", Path: ""},

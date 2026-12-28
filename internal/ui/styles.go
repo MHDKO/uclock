@@ -28,6 +28,8 @@ const (
 	ThemeLuna ThemeName = "luna"
 	// ThemeCrimson is the deep burgundy-crimson red theme (default for Pomodoro).
 	ThemeCrimson ThemeName = "crimson"
+	// ThemeForest is the deep forest-green theme (default for Todo).
+	ThemeForest ThemeName = "forest"
 )
 
 // ParseTheme maps user input (flag or environment variable) to a ThemeName.
@@ -42,13 +44,15 @@ func ParseTheme(s string) (ThemeName, bool) {
 		return ThemeLuna, true
 	case "crimson", "red", "pomodoro":
 		return ThemeCrimson, true
+	case "forest", "green", "emerald", "todo":
+		return ThemeForest, true
 	default:
 		return "", false
 	}
 }
 
 // Toggle cycles through the built-in themes:
-// Midnight Ocean → Deep Teal → Luna → Crimson → Midnight Ocean.
+// Midnight Ocean → Deep Teal → Luna → Crimson → Forest → Midnight Ocean.
 func (n ThemeName) Toggle() ThemeName {
 	switch n {
 	case ThemeMidnight:
@@ -57,6 +61,8 @@ func (n ThemeName) Toggle() ThemeName {
 		return ThemeLuna
 	case ThemeLuna:
 		return ThemeCrimson
+	case ThemeCrimson:
+		return ThemeForest
 	default:
 		return ThemeMidnight
 	}
@@ -71,6 +77,8 @@ func (n ThemeName) Label() string {
 		return "luna"
 	case ThemeCrimson:
 		return "crimson"
+	case ThemeForest:
+		return "forest"
 	default:
 		return "midnight ocean"
 	}
@@ -85,6 +93,8 @@ func (n ThemeName) ShortLabel() string {
 		return "LUNA"
 	case ThemeCrimson:
 		return "CRIMSON"
+	case ThemeForest:
+		return "FOREST"
 	default:
 		return "MIDNIGHT"
 	}
@@ -181,6 +191,23 @@ var crimsonTheme = Theme{
 	KeyBg:      "#331018",
 }
 
+var forestTheme = Theme{
+	Name:       ThemeForest,
+	Title:      "Forest",
+	Background: "#071A10",
+	Surface:    "#0F3320",
+	Border:     "#1B5235",
+	Primary:    "#ECFDF5",
+	Heading:    "#ECFDF5",
+	Secondary:  "#6EE7B7",
+	Muted:      "#2D7A52",
+	Accent:     "#22C55E",
+	AccentText: "#4ADE80",
+	TrackEmpty: "#0F3320",
+	KeyFg:      "#ECFDF5",
+	KeyBg:      "#0F3320",
+}
+
 // ThemeFor returns the Theme matching name, defaulting to Midnight Ocean.
 func ThemeFor(name ThemeName) Theme {
 	switch name {
@@ -190,6 +217,8 @@ func ThemeFor(name ThemeName) Theme {
 		return lunaTheme
 	case ThemeCrimson:
 		return crimsonTheme
+	case ThemeForest:
+		return forestTheme
 	default:
 		return midnightTheme
 	}
@@ -212,6 +241,8 @@ type Glyphs struct {
 	Marker   string // selected menu row marker
 	Cursor   string // inline text/digit editor cursor
 	SwapKey  string // key hint for moving the menu selection
+	CheckOn  string // completed task checkbox
+	CheckOff string // incomplete task checkbox
 }
 
 // GlyphsFor returns the decorative character set for the given capability.
@@ -231,6 +262,8 @@ func GlyphsFor(unicode bool) Glyphs {
 			Marker:   "▸",
 			Cursor:   "┃",
 			SwapKey:  "↑↓",
+			CheckOn:  "☑",
+			CheckOff: "☐",
 		}
 	}
 	return Glyphs{
@@ -247,6 +280,8 @@ func GlyphsFor(unicode bool) Glyphs {
 		Marker:   ">",
 		Cursor:   "_",
 		SwapKey:  "j/k",
+		CheckOn:  "[x]",
+		CheckOff: "[ ]",
 	}
 }
 

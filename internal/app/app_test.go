@@ -16,6 +16,7 @@ import (
 	"uclock/internal/pomodoro"
 	"uclock/internal/sound"
 	"uclock/internal/timer"
+	"uclock/internal/todo"
 	"uclock/internal/ui"
 )
 
@@ -57,12 +58,12 @@ func isQuit(cmd tea.Cmd) bool {
 	return ok
 }
 
-func TestMenuFiveOptions(t *testing.T) {
+func TestMenuSixOptions(t *testing.T) {
 	m := New(Config{Theme: ui.ThemeMidnight})
 	m, _ = updateModel(m, tea.WindowSizeMsg{Width: 90, Height: 28})
 
 	view := m.View()
-	for _, want := range []string{"01", "Clock", "02", "Timer", "03", "Pomodoro", "04", "Alarm", "05", "Quit", "1-5"} {
+	for _, want := range []string{"01", "Clock", "02", "Timer", "03", "Pomodoro", "04", "Alarm", "05", "Todo", "06", "Quit", "1-6"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("menu view missing %q", want)
 		}
@@ -70,7 +71,7 @@ func TestMenuFiveOptions(t *testing.T) {
 
 	// Invalid key shows updated hint.
 	m, _ = updateModel(m, keyRunes("x"))
-	if !strings.Contains(m.MenuHint(), "1-5") {
+	if !strings.Contains(m.MenuHint(), "1-6") {
 		t.Fatalf("unexpected hint: %q", m.MenuHint())
 	}
 
@@ -105,10 +106,17 @@ func TestMenuFiveOptions(t *testing.T) {
 	}
 	m, _ = updateModel(m, keyType(tea.KeyEsc))
 
-	// 5 -> Quit
-	_, cmd := updateModel(m, keyRunes("5"))
+	// 5 -> Todo (auto-switches to Forest theme) -> Esc -> Menu
+	m, _ = updateModel(m, keyRunes("5"))
+	if m.Screen() != ScreenTodo || m.Theme() != ui.ThemeForest {
+		t.Fatalf("expected ScreenTodo with ThemeForest, got screen=%v theme=%v", m.Screen(), m.Theme())
+	}
+	m, _ = updateModel(m, keyType(tea.KeyEsc))
+
+	// 6 -> Quit
+	_, cmd := updateModel(m, keyRunes("6"))
 	if !isQuit(cmd) {
-		t.Fatalf("expected 5 to quit")
+		t.Fatalf("expected 6 to quit")
 	}
 }
 
@@ -304,7 +312,7 @@ func TestParseOptionsAlarmAndSounds(t *testing.T) {
 		t.Fatalf("expected error for missing --sound file")
 	}
 
-	for _, name := range []string{"midnight", "teal", "luna", "crimson"} {
+	for _, name := range []string{"midnight", "teal", "luna", "crimson", "forest"} {
 		got, err := ParseOptions([]string{"--theme", name}, func(string) string { return "" }, nil)
 		if err != nil {
 			t.Fatalf("ParseOptions(--theme %s) unexpected error: %v", name, err)
@@ -341,8 +349,12 @@ func TestThemeCycling(t *testing.T) {
 		t.Fatalf("expected ThemeCrimson after 3rd toggle, got %q", m.Theme())
 	}
 	m, _ = updateModel(m, keyRunes("t"))
+	if m.Theme() != ui.ThemeForest {
+		t.Fatalf("expected ThemeForest after 4th toggle, got %q", m.Theme())
+	}
+	m, _ = updateModel(m, keyRunes("t"))
 	if m.Theme() != ui.ThemeMidnight {
-		t.Fatalf("expected ThemeMidnight after 4th toggle, got %q", m.Theme())
+		t.Fatalf("expected ThemeMidnight after 5th toggle, got %q", m.Theme())
 	}
 }
 
@@ -364,8 +376,8 @@ func TestPomodoroAutoCrimsonAndWorkflow(t *testing.T) {
 
 	// Theme remains changeable inside Pomodoro.
 	m, _ = updateModel(m, keyRunes("t"))
-	if m.Theme() != ui.ThemeMidnight {
-		t.Fatalf("expected ThemeMidnight after pressing t in Pomodoro, got %v", m.Theme())
+	if m.Theme() != ui.ThemeForest {
+		t.Fatalf("expected ThemeForest after pressing t in Pomodoro, got %v", m.Theme())
 	}
 
 	// Configure 2 sessions via 'c'.
@@ -407,5 +419,92 @@ func TestPomodoroAutoCrimsonAndWorkflow(t *testing.T) {
 	m, _ = updateModel(m, pomoTickMsg{gen: m.pomoGen})
 	if m.PomodoroState() != pomodoro.StateComplete {
 		t.Fatalf("expected StateComplete, got %v", m.PomodoroState())
+	}
+}
+
+func TestTodoWorkflowAndTaskTimer(t *testing.T) {
+	store := filepath.Join(t.TempDir(), "todos.json")
+	m := New(Config{
+		Theme:    ui.ThemeMidnight,
+		TodoPath: store,
+	})
+	m, _ = updateModel(m, keyRunes("5")) // Todo (auto-switches to Forest)
+	if m.Theme() != ui.ThemeForest {
+		t.Fatalf("expected auto-switch to ThemeForest, got %q", m.Theme())
+	}
+	m, _ = updateModel(m, keyRunes("t")) // Theme remains changeable
+	if m.Theme() != ui.ThemeMidnight {
+		t.Fatalf("expected ThemeMidnight after pressing t in Todo, got %q", m.Theme())
+	}
+
+	// Add task containing 't' and 'q' to ensure form captures them safely.
+	m, _ = updateModel(m, keyRunes("a"))
+	if m.TodoMode() != ui.TodoAdd {
+		t.Fatalf("expected TodoAdd")
+	}
+	for _, r := range "Quiet study" {
+		m, _ = updateModel(m, keyRunes(string(r)))
+	}
+	if m.Screen() != ScreenTodo || m.TodoMode() != ui.TodoAdd {
+		t.Fatalf("typing 't'/'q' in todo form should not trigger theme/quit")
+	}
+	m, _ = updateModel(m, keyType(tea.KeyEnter))
+
+	// Add second task with HIGH priority and 15m timer.
+	m, _ = updateModel(m, keyRunes("a"))
+	for _, r := range "Write essay" {
+		m, _ = updateModel(m, keyRunes(string(r)))
+	}
+	m, _ = updateModel(m, keyType(tea.KeyTab)) // MED -> HIGH
+	m, _ = updateModel(m, keyType(tea.KeyUp))  // 5m
+	m, _ = updateModel(m, keyType(tea.KeyUp))  // 10m
+	m, _ = updateModel(m, keyType(tea.KeyUp))  // 15m
+	m, _ = updateModel(m, keyType(tea.KeyEnter))
+
+	// Verify HIGH task sorted first.
+	items := m.Todos().Items()
+	if len(items) != 2 || items[0].Title != "Write essay" || items[0].Priority != todo.PriorityHigh || items[0].Minutes != 15 {
+		t.Fatalf("unexpected sorted items: %+v", items)
+	}
+
+	// Edit task timer with 'd' -> 35m.
+	m, _ = updateModel(m, keyRunes("d"))
+	if m.TodoMode() != ui.TodoSetTimer {
+		t.Fatalf("expected TodoSetTimer")
+	}
+	m, _ = updateModel(m, keyRunes("3"))
+	m, _ = updateModel(m, keyRunes("5"))
+	m, _ = updateModel(m, keyType(tea.KeyEnter))
+	if got := m.Todos().Items()[0].Minutes; got != 35 {
+		t.Fatalf("expected 35m task timer, got %d", got)
+	}
+
+	// Launch Study Timer from selected task via 'f'.
+	m, _ = updateModel(m, keyRunes("f"))
+	if m.Screen() != ScreenTimer || m.ActiveTaskTitle() != "Write essay" || m.TimerState() != timer.StateRunning {
+		t.Fatalf("expected running timer for 'Write essay', got screen=%v task=%q state=%v", m.Screen(), m.ActiveTaskTitle(), m.TimerState())
+	}
+	if m.timer.Duration() != 35*time.Minute {
+		t.Fatalf("expected 35m timer duration, got %v", m.timer.Duration())
+	}
+
+	// Go back to Todo, toggle checkbox, verify moved after incomplete task.
+	m, _ = updateModel(m, keyType(tea.KeyEsc))
+	m, _ = updateModel(m, keyRunes("5"))
+	m, _ = updateModel(m, keyType(tea.KeySpace))
+	items = m.Todos().Items()
+	if items[0].Title != "Quiet study" || !items[1].Done {
+		t.Fatalf("expected completed task moved last, got %+v", items)
+	}
+
+	// Delete selected task and verify sort toggle.
+	m, _ = updateModel(m, keyRunes("x"))
+	total, _ := m.Todos().Counts()
+	if total != 1 {
+		t.Fatalf("expected 1 remaining task after delete, got %d", total)
+	}
+	m, _ = updateModel(m, keyRunes("o"))
+	if m.Todos().SortMode() != todo.SortCreated {
+		t.Fatalf("expected SortCreated after 'o'")
 	}
 }

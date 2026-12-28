@@ -17,6 +17,7 @@ import (
 	"uclock/internal/pomodoro"
 	"uclock/internal/sound"
 	"uclock/internal/timer"
+	"uclock/internal/todo"
 	"uclock/internal/ui"
 )
 
@@ -34,6 +35,8 @@ const (
 	ScreenPomodoro
 	// ScreenAlarm is the wall-clock alarm.
 	ScreenAlarm
+	// ScreenTodo is the priority-sorted task list.
+	ScreenTodo
 )
 
 // String implements fmt.Stringer.
@@ -49,6 +52,8 @@ func (s Screen) String() string {
 		return "pomodoro"
 	case ScreenAlarm:
 		return "alarm"
+	case ScreenTodo:
+		return "todo"
 	default:
 		return "unknown"
 	}
@@ -64,7 +69,8 @@ var menuItems = []ui.MenuItem{
 	{Number: "2", Label: "Timer", Desc: "Study countdown"},
 	{Number: "3", Label: "Pomodoro", Desc: "25m focus / 5m rest"},
 	{Number: "4", Label: "Alarm", Desc: "Scheduled alert"},
-	{Number: "5", Label: "Quit", Desc: "Exit uclock"},
+	{Number: "5", Label: "Todo", Desc: "Tasks & priorities"},
+	{Number: "6", Label: "Quit", Desc: "Exit uclock"},
 }
 
 // Config carries everything the model needs from the outside world.
@@ -79,6 +85,7 @@ type Config struct {
 	AlarmSet    bool
 	AlarmHour   int
 	AlarmMinute int
+	TodoPath    string
 	Caps        ui.Caps
 	Version     string
 
@@ -115,11 +122,13 @@ type Model struct {
 	timer  *timer.Timer
 	pomo   *pomodoro.Pomodoro
 	alarm  *alarm.Alarm
+	todos  *todo.List
 	player *sound.Player
 
-	timerSound string
-	pomoSound  string
-	alarmSound string
+	timerSound      string
+	pomoSound       string
+	alarmSound      string
+	activeTaskTitle string
 
 	// Timer duration editor state.
 	editing   bool
@@ -138,6 +147,18 @@ type Model struct {
 	alarmEditBuf   string
 	alarmEditFresh bool
 	alarmEditErr   bool
+
+	// Todo list and editor state.
+	todoCursor     int
+	todoMode       ui.TodoMode
+	todoEditID     int
+	todoTitleBuf   string
+	todoEditPrio   todo.Priority
+	todoEditMins   int
+	todoEditErr    string
+	todoTimerBuf   string
+	todoTimerFresh bool
+	todoTimerErr   bool
 
 	// Shared sound file path editor state.
 	soundEditing bool
@@ -198,6 +219,12 @@ func New(cfg Config) Model {
 		pomoSound = cfg.Sound
 	}
 
+	todos := todo.New(
+		todo.WithStorePath(cfg.TodoPath),
+		todo.WithClock(cfg.Now),
+	)
+	_ = todos.Load()
+
 	return Model{
 		cfg:        cfg,
 		now:        cfg.Now,
@@ -206,6 +233,7 @@ func New(cfg Config) Model {
 		timer:      timer.New(cfg.Duration, timer.WithClock(cfg.Now)),
 		pomo:       pomodoro.New(cfg.Sessions, pomodoro.WithClock(cfg.Now)),
 		alarm:      al,
+		todos:      todos,
 		player:     player,
 		timerSound: cfg.Sound,
 		pomoSound:  pomoSound,
@@ -319,6 +347,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.soundEditing {
 		return m.handleSoundEditorKey(msg)
 	}
+	if m.screen == ScreenTodo && (m.todoMode == ui.TodoAdd || m.todoMode == ui.TodoEdit) {
+		return m.handleTodoFormKey(msg)
+	}
 
 	if key == "t" {
 		m.theme = m.theme.Toggle()
@@ -334,6 +365,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handlePomodoroKey(msg, key)
 	case ScreenAlarm:
 		return m.handleAlarmKey(msg, key)
+	case ScreenTodo:
+		return m.handleTodoKey(key)
 	default:
 		return m.handleMenuKey(msg, key)
 	}
@@ -355,6 +388,8 @@ func (m Model) handleMenuKey(msg tea.KeyMsg, key string) (tea.Model, tea.Cmd) {
 		return m.activate(3)
 	case "5":
 		return m.activate(4)
+	case "6":
+		return m.activate(5)
 	case "up", "k":
 		m.menuCursor = (m.menuCursor + len(menuItems) - 1) % len(menuItems)
 		return m, nil
@@ -367,14 +402,15 @@ func (m Model) handleMenuKey(msg tea.KeyMsg, key string) (tea.Model, tea.Cmd) {
 
 	if msg.Type == tea.KeyRunes && len(msg.Runes) > 0 && !msg.Alt {
 		m.hintSeq++
-		m.menuHint = fmt.Sprintf("'%c' is not an option - press 1-5", msg.Runes[0])
+		m.menuHint = fmt.Sprintf("'%c' is not an option - press 1-6", msg.Runes[0])
 		seq := m.hintSeq
 		return m, tea.Tick(hintDuration, func(time.Time) tea.Msg { return hintExpiredMsg{seq: seq} })
 	}
 	return m, nil
 }
 
-// activate opens the menu entry at index: 0 Clock, 1 Timer, 2 Pomodoro, 3 Alarm, 4 Quit.
+// activate opens the menu entry at index:
+// 0 Clock, 1 Timer, 2 Pomodoro, 3 Alarm, 4 Todo, 5 Quit.
 func (m Model) activate(index int) (tea.Model, tea.Cmd) {
 	switch index {
 	case 0:
@@ -402,6 +438,14 @@ func (m Model) activate(index int) (tea.Model, tea.Cmd) {
 		m.resetSoundEditor()
 		m.clockGen++
 		return m, m.nextClockTick()
+	case 4:
+		m.screen = ScreenTodo
+		m.theme = ui.ThemeForest
+		m.menuHint = ""
+		m.resetTodoEditor()
+		m.resetSoundEditor()
+		m.clampTodoCursor()
+		return m, nil
 	default:
 		m.player.Stop()
 		return m, tea.Quit
@@ -503,6 +547,7 @@ func (m Model) handleEditorKey(key string) (tea.Model, tea.Cmd) {
 		m.player.Stop()
 		m.timerGen++
 		m.timer.SetDuration(d)
+		m.activeTaskTitle = ""
 		m.resetEditor()
 		return m, nil
 	case "backspace", "ctrl+h":
@@ -829,12 +874,257 @@ func (m Model) handleSoundEditorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // goMenu returns to the main menu, invalidating any pending clock tick and
 // closing open editors. Running timers and armed alarms keep ticking.
+func (m *Model) resetTodoEditor() {
+	m.todoMode = ui.TodoBrowse
+	m.todoEditID = 0
+	m.todoTitleBuf = ""
+	m.todoEditPrio = todo.PriorityMedium
+	m.todoEditMins = 0
+	m.todoEditErr = ""
+	m.todoTimerBuf = ""
+	m.todoTimerFresh = false
+	m.todoTimerErr = false
+}
+
+func (m *Model) clampTodoCursor() {
+	n := len(m.todos.Items())
+	if n == 0 {
+		m.todoCursor = 0
+		return
+	}
+	if m.todoCursor >= n {
+		m.todoCursor = n - 1
+	}
+	if m.todoCursor < 0 {
+		m.todoCursor = 0
+	}
+}
+
+func (m *Model) selectTodoByID(id int) {
+	items := m.todos.Items()
+	for i, it := range items {
+		if it.ID == id {
+			m.todoCursor = i
+			return
+		}
+	}
+	m.clampTodoCursor()
+}
+
+func (m Model) handleTodoKey(key string) (tea.Model, tea.Cmd) {
+	if m.todoMode == ui.TodoSetTimer {
+		return m.handleTodoTimerKey(key)
+	}
+
+	items := m.todos.Items()
+	switch key {
+	case "esc":
+		return m.goMenu()
+	case "q":
+		m.player.Stop()
+		return m, tea.Quit
+	case "up", "k":
+		if len(items) > 0 && m.todoCursor > 0 {
+			m.todoCursor--
+		}
+		return m, nil
+	case "down", "j":
+		if len(items) > 0 && m.todoCursor < len(items)-1 {
+			m.todoCursor++
+		}
+		return m, nil
+	case "a":
+		m.todoMode = ui.TodoAdd
+		m.todoEditID = 0
+		m.todoTitleBuf = ""
+		m.todoEditPrio = todo.PriorityMedium
+		m.todoEditMins = 0
+		m.todoEditErr = ""
+		return m, nil
+	case "o":
+		var keepID int
+		if m.todoCursor >= 0 && m.todoCursor < len(items) {
+			keepID = items[m.todoCursor].ID
+		}
+		m.todos.ToggleSort()
+		_ = m.todos.Save()
+		if keepID > 0 {
+			m.selectTodoByID(keepID)
+		}
+		return m, nil
+	}
+
+	if len(items) == 0 || m.todoCursor < 0 || m.todoCursor >= len(items) {
+		return m, nil
+	}
+	cur := items[m.todoCursor]
+
+	switch key {
+	case " ":
+		m.todos.Toggle(cur.ID)
+		_ = m.todos.Save()
+		m.selectTodoByID(cur.ID)
+		return m, nil
+	case "e":
+		m.todoMode = ui.TodoEdit
+		m.todoEditID = cur.ID
+		m.todoTitleBuf = cur.Title
+		m.todoEditPrio = cur.Priority
+		m.todoEditMins = cur.Minutes
+		m.todoEditErr = ""
+		return m, nil
+	case "x", "delete", "backspace":
+		m.todos.Delete(cur.ID)
+		_ = m.todos.Save()
+		m.clampTodoCursor()
+		return m, nil
+	case "p":
+		m.todos.CyclePriority(cur.ID)
+		_ = m.todos.Save()
+		m.selectTodoByID(cur.ID)
+		return m, nil
+	case "d":
+		m.todoMode = ui.TodoSetTimer
+		m.todoEditID = cur.ID
+		m.todoTitleBuf = cur.Title
+		m.todoTimerBuf = strconv.Itoa(cur.Minutes)
+		m.todoTimerFresh = true
+		m.todoTimerErr = false
+		return m, nil
+	case "f", "enter":
+		m.player.Stop()
+		m.timerGen++
+		if cur.Minutes > 0 {
+			m.timer.SetDuration(time.Duration(cur.Minutes) * time.Minute)
+		} else {
+			m.timer.Reset()
+		}
+		m.activeTaskTitle = cur.Title
+		m.timer.Start()
+		m.screen = ScreenTimer
+		m.resetEditor()
+		m.resetSoundEditor()
+		return m, m.nextTimerTick()
+	}
+	return m, nil
+}
+
+func (m Model) handleTodoFormKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyEsc:
+		m.resetTodoEditor()
+		return m, nil
+	case tea.KeyTab:
+		m.todoEditPrio = m.todoEditPrio.Next()
+		return m, nil
+	case tea.KeyUp:
+		m.todoEditMins += 5
+		if m.todoEditMins > 995 {
+			m.todoEditMins = 995
+		}
+		return m, nil
+	case tea.KeyDown:
+		m.todoEditMins -= 5
+		if m.todoEditMins < 0 {
+			m.todoEditMins = 0
+		}
+		return m, nil
+	case tea.KeyCtrlU:
+		m.todoTitleBuf = ""
+		m.todoEditErr = ""
+		return m, nil
+	case tea.KeyBackspace, tea.KeyCtrlH:
+		if len(m.todoTitleBuf) > 0 {
+			runes := []rune(m.todoTitleBuf)
+			m.todoTitleBuf = string(runes[:len(runes)-1])
+		}
+		m.todoEditErr = ""
+		return m, nil
+	case tea.KeyEnter:
+		if m.todoMode == ui.TodoAdd {
+			created, err := m.todos.Add(m.todoTitleBuf, m.todoEditPrio, m.todoEditMins)
+			if err != nil {
+				m.todoEditErr = err.Error()
+				return m, nil
+			}
+			_ = m.todos.Save()
+			m.resetTodoEditor()
+			m.selectTodoByID(created.ID)
+			return m, nil
+		}
+		id := m.todoEditID
+		if err := m.todos.Edit(id, m.todoTitleBuf, m.todoEditPrio, m.todoEditMins); err != nil {
+			m.todoEditErr = err.Error()
+			return m, nil
+		}
+		_ = m.todos.Save()
+		m.resetTodoEditor()
+		m.selectTodoByID(id)
+		return m, nil
+	case tea.KeySpace:
+		m.todoTitleBuf += " "
+		m.todoEditErr = ""
+		return m, nil
+	case tea.KeyRunes:
+		if len(msg.Runes) > 0 && !msg.Alt {
+			m.todoTitleBuf += string(msg.Runes)
+			m.todoEditErr = ""
+		}
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m Model) handleTodoTimerKey(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "esc":
+		m.resetTodoEditor()
+		return m, nil
+	case "q":
+		m.player.Stop()
+		return m, tea.Quit
+	case "enter":
+		mins, err := todo.ParseTaskMinutes(m.todoTimerBuf)
+		if err != nil {
+			m.todoTimerErr = true
+			m.todoTimerFresh = false
+			return m, nil
+		}
+		_ = m.todos.SetMinutes(m.todoEditID, mins)
+		_ = m.todos.Save()
+		id := m.todoEditID
+		m.resetTodoEditor()
+		m.selectTodoByID(id)
+		return m, nil
+	case "backspace", "ctrl+h":
+		if n := len(m.todoTimerBuf); n > 0 {
+			m.todoTimerBuf = m.todoTimerBuf[:n-1]
+		}
+		m.todoTimerFresh = false
+		m.todoTimerErr = false
+		return m, nil
+	}
+
+	if len(key) == 1 && key[0] >= '0' && key[0] <= '9' {
+		if m.todoTimerFresh {
+			m.todoTimerBuf = ""
+			m.todoTimerFresh = false
+		}
+		if len(m.todoTimerBuf) < 3 {
+			m.todoTimerBuf += key
+		}
+		m.todoTimerErr = false
+	}
+	return m, nil
+}
+
 func (m Model) goMenu() (tea.Model, tea.Cmd) {
 	m.screen = ScreenMenu
 	m.clockGen++
 	m.resetEditor()
 	m.resetPomoEditor()
 	m.resetAlarmEditor()
+	m.resetTodoEditor()
 	m.resetSoundEditor()
 	return m, nil
 }
@@ -905,6 +1195,8 @@ func (m Model) View() string {
 		return m.viewPomodoro(s)
 	case ScreenAlarm:
 		return m.viewAlarm(s)
+	case ScreenTodo:
+		return m.viewTodo(s)
 	default:
 		return m.viewMenu(s)
 	}
@@ -918,7 +1210,7 @@ func (m Model) viewMenu(s *ui.Styles) string {
 		Cursor: m.menuCursor,
 		Hint:   m.menuHint,
 		Help: []ui.HelpKey{
-			{Key: "1-5", Desc: "select"},
+			{Key: "1-6", Desc: "select"},
 			{Key: s.G.SwapKey, Desc: "move"},
 			{Key: "enter", Desc: "open"},
 			{Key: "t", Desc: "theme"},
@@ -980,6 +1272,7 @@ func (m Model) viewTimer(s *ui.Styles) string {
 		Fraction:   m.timer.Fraction(),
 		Phase:      phase,
 		SoundLabel: sound.Label(m.timerSound),
+		TaskTitle:  m.activeTaskTitle,
 		Help: []ui.HelpKey{
 			{Key: "space", Desc: spaceDesc},
 			{Key: "d", Desc: "duration"},
@@ -1186,6 +1479,99 @@ func (m Model) PomodoroSound() string { return m.pomoSound }
 
 // PomodoroEditing reports whether the Pomodoro session editor is open.
 func (m Model) PomodoroEditing() bool { return m.pomoEditing }
+
+func (m Model) viewTodo(s *ui.Styles) string {
+	switch m.todoMode {
+	case ui.TodoAdd, ui.TodoEdit:
+		return ui.RenderTodo(s, ui.TodoView{
+			Width:        m.width,
+			Height:       m.height,
+			Mode:         m.todoMode,
+			EditTitle:    m.todoTitleBuf,
+			EditPriority: m.todoEditPrio.String(),
+			EditMinutes:  m.todoEditMins,
+			EditErr:      m.todoEditErr,
+			Help: []ui.HelpKey{
+				{Key: "tab", Desc: "priority"},
+				{Key: "↑↓", Desc: "±5m timer"},
+				{Key: "enter", Desc: "save"},
+				{Key: "esc", Desc: "cancel"},
+			},
+		})
+	case ui.TodoSetTimer:
+		return ui.RenderTodo(s, ui.TodoView{
+			Width:          m.width,
+			Height:         m.height,
+			Mode:           ui.TodoSetTimer,
+			TimerTaskTitle: m.todoTitleBuf,
+			TimerBuf:       m.todoTimerBuf,
+			TimerFresh:     m.todoTimerFresh,
+			TimerErr:       m.todoTimerErr,
+			Help: []ui.HelpKey{
+				{Key: "enter", Desc: "set"},
+				{Key: "esc", Desc: "cancel"},
+				{Key: "q", Desc: "quit"},
+			},
+		})
+	default:
+		tasks := m.todos.Items()
+		items := make([]ui.TodoItem, len(tasks))
+		for i, t := range tasks {
+			items[i] = ui.TodoItem{
+				Title:    t.Title,
+				Done:     t.Done,
+				Priority: t.Priority.String(),
+				High:     t.Priority == todo.PriorityHigh,
+				Low:      t.Priority == todo.PriorityLow,
+				Minutes:  t.Minutes,
+			}
+		}
+		total, done := m.todos.Counts()
+		help := []ui.HelpKey{
+			{Key: "a", Desc: "add"},
+			{Key: "esc", Desc: "back"},
+			{Key: "t", Desc: "theme"},
+			{Key: "q", Desc: "quit"},
+		}
+		if len(items) > 0 {
+			help = []ui.HelpKey{
+				{Key: "space", Desc: "check"},
+				{Key: "a", Desc: "add"},
+				{Key: "e", Desc: "edit"},
+				{Key: "x", Desc: "del"},
+				{Key: "p", Desc: "prio"},
+				{Key: "o", Desc: "sort"},
+				{Key: "d", Desc: "timer"},
+				{Key: "f", Desc: "focus"},
+				{Key: "esc", Desc: "back"},
+				{Key: "q", Desc: "quit"},
+			}
+		}
+		return ui.RenderTodo(s, ui.TodoView{
+			Width:      m.width,
+			Height:     m.height,
+			Mode:       ui.TodoBrowse,
+			Items:      items,
+			Cursor:     m.todoCursor,
+			TotalCount: total,
+			DoneCount:  done,
+			SortLabel:  m.todos.SortMode().String(),
+			Help:       help,
+		})
+	}
+}
+
+// Todos returns the underlying task list.
+func (m Model) Todos() *todo.List { return m.todos }
+
+// TodoCursor returns the active cursor index on the Todo screen.
+func (m Model) TodoCursor() int { return m.todoCursor }
+
+// TodoMode returns the current Todo sub-view mode.
+func (m Model) TodoMode() ui.TodoMode { return m.todoMode }
+
+// ActiveTaskTitle returns the task title currently linked to the Study Timer.
+func (m Model) ActiveTaskTitle() string { return m.activeTaskTitle }
 
 // AlarmEditing reports whether the alarm time field is open.
 func (m Model) AlarmEditing() bool { return m.alarmEditing }

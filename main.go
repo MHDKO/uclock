@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"uclock/internal/app"
+	"uclock/internal/todo"
 	"uclock/internal/ui"
 )
 
@@ -55,6 +56,7 @@ func run(args []string) int {
 		AlarmSet:    opts.AlarmSet,
 		AlarmHour:   opts.AlarmHour,
 		AlarmMinute: opts.AlarmMinute,
+		TodoPath:    todo.DefaultStorePath(),
 		Caps:        caps,
 		Version:     version,
 	})

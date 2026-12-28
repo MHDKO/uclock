@@ -49,7 +49,7 @@ Usage:
   uclock [flags]
 
 Flags:
-  --theme <midnight|teal|luna|crimson>  colour theme (default "midnight")
+  --theme <midnight|teal|luna|crimson|forest>  colour theme (default "midnight")
   --duration <minutes>                  study session length, 1-999 (default 25)
   --sessions <count>                    pomodoro sessions, 1-24 (default 4)
   --sound <path>                        custom audio file for timer/pomodoro (empty = bell)
@@ -61,7 +61,7 @@ Flags:
   -h, --help                            show this help
 
 Environment:
-  UCLOCK_THEME        default theme: "midnight", "teal", "luna" or "crimson"
+  UCLOCK_THEME        default theme: "midnight", "teal", "luna", "crimson" or "forest"
   UCLOCK_DURATION     default study timer length in minutes (1-999)
   UCLOCK_SESSIONS     default pomodoro session count (1-24)
   UCLOCK_SOUND        default custom audio file for timer/pomodoro
@@ -70,11 +70,12 @@ Environment:
   NO_COLOR            disable colours (UTF-8 glyphs are kept)
 
 Keys:
-  Menu      1-5 select, up/down or j/k move, enter open, t theme, esc or q quit
+  Menu      1-6 select, up/down or j/k move, enter open, t theme, esc or q quit
   Clock     esc back, t theme, q quit
   Timer     space start/pause, d duration, s sound, r reset, esc back, t theme, q quit
   Pomodoro  space start/pause, c sessions, n skip, s sound, r reset, esc back, t theme, q quit
   Alarm     space arm/disarm, e set time, s sound, z snooze (ringing), esc back, t theme, q quit
+  Todo      a add, e edit, x delete, space check, p priority, o sort, d timer, f focus, esc back
   Sound     type path, ctrl+p test, ctrl+u clear, enter save, esc cancel
 `
 
@@ -89,7 +90,7 @@ func ParseOptions(args []string, getenv func(string) string, helpOut io.Writer) 
 	if envTheme != "" {
 		theme, ok := ui.ParseTheme(envTheme)
 		if !ok {
-			return Options{}, fmt.Errorf("invalid %s %q: choose \"midnight\", \"teal\", \"luna\" or \"crimson\"", EnvTheme, envTheme)
+			return Options{}, fmt.Errorf("invalid %s %q: choose \"midnight\", \"teal\", \"luna\", \"crimson\" or \"forest\"", EnvTheme, envTheme)
 		}
 		defaultTheme = theme
 	}
@@ -151,7 +152,7 @@ func ParseOptions(args []string, getenv func(string) string, helpOut io.Writer) 
 
 	chosenTheme, ok := ui.ParseTheme(*theme)
 	if !ok {
-		return Options{}, fmt.Errorf("unknown theme %q: choose \"midnight\", \"teal\", \"luna\" or \"crimson\"", *theme)
+		return Options{}, fmt.Errorf("unknown theme %q: choose \"midnight\", \"teal\", \"luna\", \"crimson\" or \"forest\"", *theme)
 	}
 	if *minutes < timer.MinMinutes || *minutes > timer.MaxMinutes {
 		return Options{}, fmt.Errorf("duration must be between %d and %d minutes", timer.MinMinutes, timer.MaxMinutes)

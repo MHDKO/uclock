@@ -27,6 +27,9 @@ type TimerView struct {
 	// SoundLabel is the short display name of the selected completion sound.
 	SoundLabel string
 
+	// TaskTitle is the optional task name when launched from Todo mode.
+	TaskTitle string
+
 	Editing   bool
 	EditText  string
 	EditFresh bool
@@ -94,8 +97,17 @@ func RenderTimer(s *Styles, v TimerView) string {
 		{Lines: []string{statusLine}},
 		{Lines: digits, Gap: 2},
 		{Lines: []string{s.ProgressBar(barW, v.Fraction, paused)}, Gap: 2},
-		{Lines: []string{meta}, Gap: 1},
 	}
+	if v.TaskTitle != "" {
+		maxTitle := railW - 8
+		if maxTitle < 8 {
+			maxTitle = 8
+		}
+		taskLine := s.Muted.Render("TASK") + s.spaces(2) + s.Muted.Render(s.G.Dot) + s.spaces(2) +
+			s.Primary.Render(tailTruncate(v.TaskTitle, maxTitle, s.G.Unicode))
+		stage = append(stage, Block{Lines: []string{taskLine}, Gap: 1})
+	}
+	stage = append(stage, Block{Lines: []string{meta}, Gap: 1})
 
 	return s.ComposeFrame(width, height, "TIMER", stage, v.Help)
 }

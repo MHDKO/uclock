@@ -26,6 +26,8 @@ const (
 	ThemeTeal ThemeName = "teal"
 	// ThemeLuna is the light theme (Luna).
 	ThemeLuna ThemeName = "luna"
+	// ThemeCrimson is the deep burgundy-crimson red theme (default for Pomodoro).
+	ThemeCrimson ThemeName = "crimson"
 )
 
 // ParseTheme maps user input (flag or environment variable) to a ThemeName.
@@ -38,18 +40,23 @@ func ParseTheme(s string) (ThemeName, bool) {
 		return ThemeTeal, true
 	case "luna", "light":
 		return ThemeLuna, true
+	case "crimson", "red", "pomodoro":
+		return ThemeCrimson, true
 	default:
 		return "", false
 	}
 }
 
-// Toggle cycles through the built-in themes: Midnight Ocean → Deep Teal → Luna.
+// Toggle cycles through the built-in themes:
+// Midnight Ocean → Deep Teal → Luna → Crimson → Midnight Ocean.
 func (n ThemeName) Toggle() ThemeName {
 	switch n {
 	case ThemeMidnight:
 		return ThemeTeal
 	case ThemeTeal:
 		return ThemeLuna
+	case ThemeLuna:
+		return ThemeCrimson
 	default:
 		return ThemeMidnight
 	}
@@ -62,6 +69,8 @@ func (n ThemeName) Label() string {
 		return "deep teal"
 	case ThemeLuna:
 		return "luna"
+	case ThemeCrimson:
+		return "crimson"
 	default:
 		return "midnight ocean"
 	}
@@ -74,6 +83,8 @@ func (n ThemeName) ShortLabel() string {
 		return "DEEP TEAL"
 	case ThemeLuna:
 		return "LUNA"
+	case ThemeCrimson:
+		return "CRIMSON"
 	default:
 		return "MIDNIGHT"
 	}
@@ -153,6 +164,23 @@ var lunaTheme = Theme{
 	KeyBg:      "#A7EBF2",
 }
 
+var crimsonTheme = Theme{
+	Name:       ThemeCrimson,
+	Title:      "Crimson",
+	Background: "#1A080C",
+	Surface:    "#331018",
+	Border:     "#5C1D2A",
+	Primary:    "#FFF1F2",
+	Heading:    "#FFF1F2",
+	Secondary:  "#E07A8B",
+	Muted:      "#8C3B4B",
+	Accent:     "#F43F5E",
+	AccentText: "#FB7185",
+	TrackEmpty: "#331018",
+	KeyFg:      "#FFF1F2",
+	KeyBg:      "#331018",
+}
+
 // ThemeFor returns the Theme matching name, defaulting to Midnight Ocean.
 func ThemeFor(name ThemeName) Theme {
 	switch name {
@@ -160,6 +188,8 @@ func ThemeFor(name ThemeName) Theme {
 		return tealTheme
 	case ThemeLuna:
 		return lunaTheme
+	case ThemeCrimson:
+		return crimsonTheme
 	default:
 		return midnightTheme
 	}

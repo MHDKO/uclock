@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"uclock/internal/alarm"
+	"uclock/internal/pomodoro"
 	"uclock/internal/sound"
 	"uclock/internal/timer"
 	"uclock/internal/ui"
@@ -18,6 +19,7 @@ import (
 const (
 	EnvTheme      = "UCLOCK_THEME"
 	EnvDuration   = "UCLOCK_DURATION"
+	EnvSessions   = "UCLOCK_SESSIONS"
 	EnvBell       = "UCLOCK_BELL"
 	EnvSound      = "UCLOCK_SOUND"
 	EnvAlarmSound = "UCLOCK_ALARM_SOUND"
@@ -31,6 +33,7 @@ type Options struct {
 	Theme       ui.ThemeName
 	Minutes     int
 	Duration    time.Duration
+	Sessions    int
 	Bell        bool
 	Sound       string
 	AlarmSound  string
@@ -40,36 +43,39 @@ type Options struct {
 	Version     bool
 }
 
-const usageText = `uclock - a minimalist terminal clock, study timer and alarm
+const usageText = `uclock - a minimalist terminal clock, study timer, pomodoro and alarm
 
 Usage:
   uclock [flags]
 
 Flags:
-  --theme <midnight|teal|luna>  colour theme (default "midnight")
-  --duration <minutes>          study session length, 1-999 (default 25)
-  --sound <path>                custom audio file for the study timer (empty = bell)
-  --alarm-sound <path>          custom audio file for the alarm (empty = bell)
-  --alarm <HH:MM>               arm an alarm on startup (24-hour format)
-  --bell                        ring the terminal bell when no custom sound is used (default true)
-  --no-bell                     do not ring the terminal bell
-  --version                     print version and exit
-  -h, --help                    show this help
+  --theme <midnight|teal|luna|crimson>  colour theme (default "midnight")
+  --duration <minutes>                  study session length, 1-999 (default 25)
+  --sessions <count>                    pomodoro sessions, 1-24 (default 4)
+  --sound <path>                        custom audio file for timer/pomodoro (empty = bell)
+  --alarm-sound <path>                  custom audio file for the alarm (empty = bell)
+  --alarm <HH:MM>                       arm an alarm on startup (24-hour format)
+  --bell                                ring terminal bell when no custom sound is used (default true)
+  --no-bell                             do not ring the terminal bell
+  --version                             print version and exit
+  -h, --help                            show this help
 
 Environment:
-  UCLOCK_THEME        default theme: "midnight", "teal" or "luna"
-  UCLOCK_DURATION     default session length in minutes (1-999)
-  UCLOCK_SOUND        default custom audio file for the study timer
+  UCLOCK_THEME        default theme: "midnight", "teal", "luna" or "crimson"
+  UCLOCK_DURATION     default study timer length in minutes (1-999)
+  UCLOCK_SESSIONS     default pomodoro session count (1-24)
+  UCLOCK_SOUND        default custom audio file for timer/pomodoro
   UCLOCK_ALARM_SOUND  default custom audio file for the alarm
   UCLOCK_BELL         "off", "0" or "false" disables the bell
-  NO_COLOR            disable colours (block glyphs are kept in UTF-8 locales)
+  NO_COLOR            disable colours (UTF-8 glyphs are kept)
 
 Keys:
-  Menu   1-4 select, up/down or j/k move, enter open, t theme, esc or q quit
-  Clock  esc back, t theme, q quit
-  Timer  space start/pause, d duration, s sound, r reset, esc back, t theme, q quit
-  Alarm  space arm/disarm, e set time, s sound, z snooze (ringing), esc back, t theme, q quit
-  Sound  type path, ctrl+p test, ctrl+u clear, enter save, esc cancel
+  Menu      1-5 select, up/down or j/k move, enter open, t theme, esc or q quit
+  Clock     esc back, t theme, q quit
+  Timer     space start/pause, d duration, s sound, r reset, esc back, t theme, q quit
+  Pomodoro  space start/pause, c sessions, n skip, s sound, r reset, esc back, t theme, q quit
+  Alarm     space arm/disarm, e set time, s sound, z snooze (ringing), esc back, t theme, q quit
+  Sound     type path, ctrl+p test, ctrl+u clear, enter save, esc cancel
 `
 
 // ParseOptions parses command line arguments on top of environment defaults.
@@ -83,7 +89,7 @@ func ParseOptions(args []string, getenv func(string) string, helpOut io.Writer) 
 	if envTheme != "" {
 		theme, ok := ui.ParseTheme(envTheme)
 		if !ok {
-			return Options{}, fmt.Errorf("invalid %s %q: choose \"midnight\", \"teal\" or \"luna\"", EnvTheme, envTheme)
+			return Options{}, fmt.Errorf("invalid %s %q: choose \"midnight\", \"teal\", \"luna\" or \"crimson\"", EnvTheme, envTheme)
 		}
 		defaultTheme = theme
 	}
@@ -95,6 +101,15 @@ func ParseOptions(args []string, getenv func(string) string, helpOut io.Writer) 
 			return Options{}, fmt.Errorf("invalid %s %q: enter whole minutes between %d and %d", EnvDuration, raw, timer.MinMinutes, timer.MaxMinutes)
 		}
 		defaultMinutes = minutes
+	}
+
+	defaultSessions := pomodoro.DefaultSessions
+	if raw := strings.TrimSpace(getenv(EnvSessions)); raw != "" {
+		n, err := pomodoro.ParseSessions(raw)
+		if err != nil {
+			return Options{}, fmt.Errorf("invalid %s %q: %w", EnvSessions, raw, err)
+		}
+		defaultSessions = n
 	}
 
 	defaultBell := true
@@ -119,6 +134,7 @@ func ParseOptions(args []string, getenv func(string) string, helpOut io.Writer) 
 
 	theme := fs.String("theme", string(defaultTheme), "colour theme")
 	minutes := fs.Int("duration", defaultMinutes, "session length in minutes")
+	sessions := fs.Int("sessions", defaultSessions, "pomodoro session count")
 	bell := fs.Bool("bell", defaultBell, "ring the bell when the timer finishes")
 	noBell := fs.Bool("no-bell", false, "do not ring the bell")
 	soundPath := fs.String("sound", defaultSound, "custom audio file for timer")
@@ -135,10 +151,13 @@ func ParseOptions(args []string, getenv func(string) string, helpOut io.Writer) 
 
 	chosenTheme, ok := ui.ParseTheme(*theme)
 	if !ok {
-		return Options{}, fmt.Errorf("unknown theme %q: choose \"midnight\", \"teal\" or \"luna\"", *theme)
+		return Options{}, fmt.Errorf("unknown theme %q: choose \"midnight\", \"teal\", \"luna\" or \"crimson\"", *theme)
 	}
 	if *minutes < timer.MinMinutes || *minutes > timer.MaxMinutes {
 		return Options{}, fmt.Errorf("duration must be between %d and %d minutes", timer.MinMinutes, timer.MaxMinutes)
+	}
+	if *sessions < pomodoro.MinSessions || *sessions > pomodoro.MaxSessions {
+		return Options{}, fmt.Errorf("sessions must be between %d and %d", pomodoro.MinSessions, pomodoro.MaxSessions)
 	}
 	if *noBell {
 		*bell = false
@@ -169,6 +188,7 @@ func ParseOptions(args []string, getenv func(string) string, helpOut io.Writer) 
 		Theme:       chosenTheme,
 		Minutes:     *minutes,
 		Duration:    time.Duration(*minutes) * time.Minute,
+		Sessions:    *sessions,
 		Bell:        *bell,
 		Sound:       resolvedSound,
 		AlarmSound:  resolvedAlarmSound,

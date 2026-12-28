@@ -14,6 +14,7 @@ import (
 
 	"uclock/internal/alarm"
 	"uclock/internal/clock"
+	"uclock/internal/pomodoro"
 	"uclock/internal/sound"
 	"uclock/internal/timer"
 	"uclock/internal/ui"
@@ -29,6 +30,8 @@ const (
 	ScreenClock
 	// ScreenTimer is the study countdown.
 	ScreenTimer
+	// ScreenPomodoro is the multi-session 25m/5m Pomodoro mode.
+	ScreenPomodoro
 	// ScreenAlarm is the wall-clock alarm.
 	ScreenAlarm
 )
@@ -42,6 +45,8 @@ func (s Screen) String() string {
 		return "clock"
 	case ScreenTimer:
 		return "timer"
+	case ScreenPomodoro:
+		return "pomodoro"
 	case ScreenAlarm:
 		return "alarm"
 	default:
@@ -57,16 +62,19 @@ const hintDuration = 2 * time.Second
 var menuItems = []ui.MenuItem{
 	{Number: "1", Label: "Clock", Desc: "Local time & date"},
 	{Number: "2", Label: "Timer", Desc: "Study countdown"},
-	{Number: "3", Label: "Alarm", Desc: "Scheduled alert"},
-	{Number: "4", Label: "Quit", Desc: "Exit uclock"},
+	{Number: "3", Label: "Pomodoro", Desc: "25m focus / 5m rest"},
+	{Number: "4", Label: "Alarm", Desc: "Scheduled alert"},
+	{Number: "5", Label: "Quit", Desc: "Exit uclock"},
 }
 
 // Config carries everything the model needs from the outside world.
 type Config struct {
 	Theme       ui.ThemeName
 	Duration    time.Duration
+	Sessions    int
 	Bell        bool
 	Sound       string
+	PomoSound   string
 	AlarmSound  string
 	AlarmSet    bool
 	AlarmHour   int
@@ -101,13 +109,16 @@ type Model struct {
 	// guarantees at most one chain per subsystem is ever alive.
 	clockGen uint64
 	timerGen uint64
+	pomoGen  uint64
 	alarmGen uint64
 
 	timer  *timer.Timer
+	pomo   *pomodoro.Pomodoro
 	alarm  *alarm.Alarm
 	player *sound.Player
 
 	timerSound string
+	pomoSound  string
 	alarmSound string
 
 	// Timer duration editor state.
@@ -115,6 +126,12 @@ type Model struct {
 	editBuf   string
 	editFresh bool
 	editErr   bool
+
+	// Pomodoro session count editor state.
+	pomoEditing   bool
+	pomoEditBuf   string
+	pomoEditFresh bool
+	pomoEditErr   bool
 
 	// Alarm time editor state.
 	alarmEditing   bool
@@ -134,6 +151,7 @@ type Model struct {
 type (
 	clockTickMsg   struct{ gen uint64 }
 	timerTickMsg   struct{ gen uint64 }
+	pomoTickMsg    struct{ gen uint64 }
 	alarmTickMsg   struct{ gen uint64 }
 	hintExpiredMsg struct{ seq int }
 	soundResultMsg struct {
@@ -175,15 +193,22 @@ func New(cfg Config) Model {
 		_ = al.SetTime(cfg.AlarmHour, cfg.AlarmMinute)
 	}
 
+	pomoSound := cfg.PomoSound
+	if pomoSound == "" {
+		pomoSound = cfg.Sound
+	}
+
 	return Model{
 		cfg:        cfg,
 		now:        cfg.Now,
 		screen:     ScreenMenu,
 		theme:      theme,
 		timer:      timer.New(cfg.Duration, timer.WithClock(cfg.Now)),
+		pomo:       pomodoro.New(cfg.Sessions, pomodoro.WithClock(cfg.Now)),
 		alarm:      al,
 		player:     player,
 		timerSound: cfg.Sound,
+		pomoSound:  pomoSound,
 		alarmSound: cfg.AlarmSound,
 	}
 }
@@ -225,6 +250,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case pomoTickMsg:
+		if msg.gen != m.pomoGen || m.pomo.State() != pomodoro.StateRunning {
+			return m, nil
+		}
+		res := m.pomo.Tick()
+		if res.Completed {
+			m.pomoGen++
+			return m, m.playSoundCmd(m.pomoSound, false)
+		}
+		if res.StepFinished {
+			return m, tea.Batch(m.nextPomoTick(), m.playSoundCmd(m.pomoSound, false))
+		}
+		if m.pomo.State() == pomodoro.StateRunning {
+			return m, m.nextPomoTick()
+		}
+		return m, nil
+
 	case alarmTickMsg:
 		if msg.gen != m.alarmGen || m.alarm.State() != alarm.StateArmed {
 			return m, nil
@@ -234,6 +276,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.screen = ScreenAlarm
 			m.menuHint = ""
 			m.resetEditor()
+			m.resetPomoEditor()
 			m.resetAlarmEditor()
 			m.resetSoundEditor()
 			m.clockGen++
@@ -287,6 +330,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleClockKey(key)
 	case ScreenTimer:
 		return m.handleTimerKey(msg, key)
+	case ScreenPomodoro:
+		return m.handlePomodoroKey(msg, key)
 	case ScreenAlarm:
 		return m.handleAlarmKey(msg, key)
 	default:
@@ -308,6 +353,8 @@ func (m Model) handleMenuKey(msg tea.KeyMsg, key string) (tea.Model, tea.Cmd) {
 		return m.activate(2)
 	case "4":
 		return m.activate(3)
+	case "5":
+		return m.activate(4)
 	case "up", "k":
 		m.menuCursor = (m.menuCursor + len(menuItems) - 1) % len(menuItems)
 		return m, nil
@@ -320,14 +367,14 @@ func (m Model) handleMenuKey(msg tea.KeyMsg, key string) (tea.Model, tea.Cmd) {
 
 	if msg.Type == tea.KeyRunes && len(msg.Runes) > 0 && !msg.Alt {
 		m.hintSeq++
-		m.menuHint = fmt.Sprintf("'%c' is not an option - press 1, 2, 3 or 4", msg.Runes[0])
+		m.menuHint = fmt.Sprintf("'%c' is not an option - press 1-5", msg.Runes[0])
 		seq := m.hintSeq
 		return m, tea.Tick(hintDuration, func(time.Time) tea.Msg { return hintExpiredMsg{seq: seq} })
 	}
 	return m, nil
 }
 
-// activate opens the menu entry at index: 0 Clock, 1 Timer, 2 Alarm, 3 Quit.
+// activate opens the menu entry at index: 0 Clock, 1 Timer, 2 Pomodoro, 3 Alarm, 4 Quit.
 func (m Model) activate(index int) (tea.Model, tea.Cmd) {
 	switch index {
 	case 0:
@@ -342,6 +389,13 @@ func (m Model) activate(index int) (tea.Model, tea.Cmd) {
 		m.resetSoundEditor()
 		return m, nil
 	case 2:
+		m.screen = ScreenPomodoro
+		m.theme = ui.ThemeCrimson
+		m.menuHint = ""
+		m.resetPomoEditor()
+		m.resetSoundEditor()
+		return m, nil
+	case 3:
 		m.screen = ScreenAlarm
 		m.menuHint = ""
 		m.resetAlarmEditor()
@@ -469,6 +523,120 @@ func (m Model) handleEditorKey(key string) (tea.Model, tea.Cmd) {
 			m.editBuf += key
 		}
 		m.editErr = false
+	}
+	return m, nil
+}
+
+// handlePomodoroKey handles keys on the Pomodoro screen. A running Pomodoro
+// keeps ticking in the background when the user returns to the main menu.
+func (m Model) handlePomodoroKey(msg tea.KeyMsg, key string) (tea.Model, tea.Cmd) {
+	if m.pomoEditing {
+		return m.handlePomoEditorKey(key)
+	}
+
+	switch key {
+	case "esc":
+		return m.goMenu()
+	case "q":
+		m.player.Stop()
+		return m, tea.Quit
+	case " ":
+		return m.togglePomodoro()
+	case "n":
+		m.player.Stop()
+		m.pomoGen++
+		m.pomo.Skip()
+		if m.pomo.State() == pomodoro.StateRunning {
+			return m, m.nextPomoTick()
+		}
+		return m, nil
+	case "r":
+		m.player.Stop()
+		m.pomoGen++
+		m.pomo.Reset()
+		return m, nil
+	case "c":
+		m.startPomoEditor()
+		return m, nil
+	case "s":
+		m.startSoundEditor(ScreenPomodoro, m.pomoSound)
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m Model) togglePomodoro() (tea.Model, tea.Cmd) {
+	m.pomoGen++
+	if m.pomo.State() == pomodoro.StateRunning {
+		res := m.pomo.Pause()
+		if res.Completed {
+			return m, m.playSoundCmd(m.pomoSound, false)
+		}
+		if res.StepFinished {
+			return m, tea.Batch(m.nextPomoTick(), m.playSoundCmd(m.pomoSound, false))
+		}
+		return m, nil
+	}
+
+	if m.pomo.State() == pomodoro.StateComplete {
+		m.player.Stop()
+	}
+	m.pomo.Start()
+	return m, m.nextPomoTick()
+}
+
+func (m *Model) startPomoEditor() {
+	m.pomoEditing = true
+	m.pomoEditBuf = strconv.Itoa(m.pomo.Sessions())
+	m.pomoEditFresh = true
+	m.pomoEditErr = false
+}
+
+func (m *Model) resetPomoEditor() {
+	m.pomoEditing = false
+	m.pomoEditBuf = ""
+	m.pomoEditFresh = false
+	m.pomoEditErr = false
+}
+
+func (m Model) handlePomoEditorKey(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "esc":
+		m.resetPomoEditor()
+		return m, nil
+	case "q":
+		m.player.Stop()
+		return m, tea.Quit
+	case "enter":
+		n, err := pomodoro.ParseSessions(m.pomoEditBuf)
+		if err != nil {
+			m.pomoEditErr = true
+			m.pomoEditFresh = false
+			return m, nil
+		}
+		m.player.Stop()
+		m.pomoGen++
+		_ = m.pomo.SetSessions(n)
+		m.resetPomoEditor()
+		return m, nil
+	case "backspace", "ctrl+h":
+		if n := len(m.pomoEditBuf); n > 0 {
+			m.pomoEditBuf = m.pomoEditBuf[:n-1]
+		}
+		m.pomoEditFresh = false
+		m.pomoEditErr = false
+		return m, nil
+	}
+
+	if len(key) == 1 && key[0] >= '0' && key[0] <= '9' {
+		if m.pomoEditFresh {
+			m.pomoEditBuf = ""
+			m.pomoEditFresh = false
+		}
+		if len(m.pomoEditBuf) < 2 {
+			m.pomoEditBuf += key
+		}
+		m.pomoEditErr = false
 	}
 	return m, nil
 }
@@ -610,9 +778,12 @@ func (m Model) handleSoundEditorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.player.Stop()
-		if m.soundTarget == ScreenAlarm {
+		switch m.soundTarget {
+		case ScreenAlarm:
 			m.alarmSound = resolved
-		} else {
+		case ScreenPomodoro:
+			m.pomoSound = resolved
+		default:
 			m.timerSound = resolved
 		}
 		m.resetSoundEditor()
@@ -662,6 +833,7 @@ func (m Model) goMenu() (tea.Model, tea.Cmd) {
 	m.screen = ScreenMenu
 	m.clockGen++
 	m.resetEditor()
+	m.resetPomoEditor()
 	m.resetAlarmEditor()
 	m.resetSoundEditor()
 	return m, nil
@@ -676,6 +848,11 @@ func (m Model) nextClockTick() tea.Cmd {
 func (m Model) nextTimerTick() tea.Cmd {
 	gen := m.timerGen
 	return tea.Tick(timer.TickInterval, func(time.Time) tea.Msg { return timerTickMsg{gen: gen} })
+}
+
+func (m Model) nextPomoTick() tea.Cmd {
+	gen := m.pomoGen
+	return tea.Tick(pomodoro.TickInterval, func(time.Time) tea.Msg { return pomoTickMsg{gen: gen} })
 }
 
 func (m Model) nextAlarmTick() tea.Cmd {
@@ -697,8 +874,11 @@ func (m Model) View() string {
 
 	if m.soundEditing {
 		title := "TIMER SOUND"
-		if m.soundTarget == ScreenAlarm {
+		switch m.soundTarget {
+		case ScreenAlarm:
 			title = "ALARM SOUND"
+		case ScreenPomodoro:
+			title = "POMODORO SOUND"
 		}
 		return ui.RenderSoundEditor(s, ui.SoundView{
 			Width:  m.width,
@@ -721,6 +901,8 @@ func (m Model) View() string {
 		return m.viewClock(s)
 	case ScreenTimer:
 		return m.viewTimer(s)
+	case ScreenPomodoro:
+		return m.viewPomodoro(s)
 	case ScreenAlarm:
 		return m.viewAlarm(s)
 	default:
@@ -736,7 +918,7 @@ func (m Model) viewMenu(s *ui.Styles) string {
 		Cursor: m.menuCursor,
 		Hint:   m.menuHint,
 		Help: []ui.HelpKey{
-			{Key: "1-4", Desc: "select"},
+			{Key: "1-5", Desc: "select"},
 			{Key: s.G.SwapKey, Desc: "move"},
 			{Key: "enter", Desc: "open"},
 			{Key: "t", Desc: "theme"},
@@ -805,6 +987,81 @@ func (m Model) viewTimer(s *ui.Styles) string {
 			{Key: "r", Desc: "reset"},
 			{Key: "esc", Desc: "back"},
 			{Key: "t", Desc: "theme"},
+			{Key: "q", Desc: "quit"},
+		},
+	})
+}
+
+func (m Model) viewPomodoro(s *ui.Styles) string {
+	if m.pomoEditing {
+		preview := ""
+		if n, err := pomodoro.ParseSessions(m.pomoEditBuf); err == nil {
+			total := pomodoro.FormatTotalDuration(n, pomodoro.FocusDuration, pomodoro.BreakDuration)
+			preview = fmt.Sprintf("%d × (25M FOCUS + 5M REST)  %s  %s", n, s.G.Dot, total)
+		}
+		return ui.RenderPomodoro(s, ui.PomodoroView{
+			Width:        m.width,
+			Height:       m.height,
+			Editing:      true,
+			EditText:     m.pomoEditBuf,
+			EditFresh:    m.pomoEditFresh,
+			EditErr:      m.pomoEditErr,
+			PreviewTotal: preview,
+			Help: []ui.HelpKey{
+				{Key: "enter", Desc: "set"},
+				{Key: "esc", Desc: "cancel"},
+				{Key: "t", Desc: "theme"},
+				{Key: "q", Desc: "quit"},
+			},
+		})
+	}
+
+	state := m.pomo.State()
+	step := m.pomo.CurrentStep()
+	phase := ui.PomoIdle
+	pausedKind := ""
+	spaceDesc := "start"
+
+	switch state {
+	case pomodoro.StateRunning:
+		spaceDesc = "pause"
+		if step.Kind == pomodoro.KindBreak {
+			phase = ui.PomoBreak
+		} else {
+			phase = ui.PomoFocus
+		}
+	case pomodoro.StatePaused:
+		spaceDesc = "resume"
+		phase = ui.PomoPaused
+		if step.Kind == pomodoro.KindBreak {
+			pausedKind = "REST"
+		} else {
+			pausedKind = "FOCUS"
+		}
+	case pomodoro.StateComplete:
+		spaceDesc = "restart"
+		phase = ui.PomoComplete
+	}
+
+	return ui.RenderPomodoro(s, ui.PomodoroView{
+		Width:             m.width,
+		Height:            m.height,
+		Time:              timer.FormatRemaining(m.pomo.Remaining()),
+		Fraction:          m.pomo.Fraction(),
+		Phase:             phase,
+		PausedKind:        pausedKind,
+		CurrentSession:    step.Session,
+		TotalSessions:     m.pomo.Sessions(),
+		CompletedSessions: m.pomo.CompletedSessions(),
+		SoundLabel:        sound.Label(m.pomoSound),
+		Help: []ui.HelpKey{
+			{Key: "space", Desc: spaceDesc},
+			{Key: "c", Desc: "sessions"},
+			{Key: "n", Desc: "skip"},
+			{Key: "s", Desc: "sound"},
+			{Key: "r", Desc: "reset"},
+			{Key: "t", Desc: "theme"},
+			{Key: "esc", Desc: "back"},
 			{Key: "q", Desc: "quit"},
 		},
 	})
@@ -914,6 +1171,21 @@ func (m Model) MenuHint() string { return m.menuHint }
 
 // Editing reports whether the timer duration field is open.
 func (m Model) Editing() bool { return m.editing }
+
+// PomodoroState reports the current Pomodoro runner state.
+func (m Model) PomodoroState() pomodoro.State { return m.pomo.State() }
+
+// PomodoroSessions reports the configured Pomodoro session count.
+func (m Model) PomodoroSessions() int { return m.pomo.Sessions() }
+
+// PomodoroStep returns the active Pomodoro step.
+func (m Model) PomodoroStep() pomodoro.Step { return m.pomo.CurrentStep() }
+
+// PomodoroSound reports the configured custom sound path for Pomodoro.
+func (m Model) PomodoroSound() string { return m.pomoSound }
+
+// PomodoroEditing reports whether the Pomodoro session editor is open.
+func (m Model) PomodoroEditing() bool { return m.pomoEditing }
 
 // AlarmEditing reports whether the alarm time field is open.
 func (m Model) AlarmEditing() bool { return m.alarmEditing }

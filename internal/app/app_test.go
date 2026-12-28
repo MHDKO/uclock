@@ -13,6 +13,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"uclock/internal/alarm"
+	"uclock/internal/pomodoro"
 	"uclock/internal/sound"
 	"uclock/internal/timer"
 	"uclock/internal/ui"
@@ -56,12 +57,12 @@ func isQuit(cmd tea.Cmd) bool {
 	return ok
 }
 
-func TestMenuFourOptions(t *testing.T) {
+func TestMenuFiveOptions(t *testing.T) {
 	m := New(Config{Theme: ui.ThemeMidnight})
 	m, _ = updateModel(m, tea.WindowSizeMsg{Width: 90, Height: 28})
 
 	view := m.View()
-	for _, want := range []string{"01", "Clock", "02", "Timer", "03", "Alarm", "04", "Quit", "1-4"} {
+	for _, want := range []string{"01", "Clock", "02", "Timer", "03", "Pomodoro", "04", "Alarm", "05", "Quit", "1-5"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("menu view missing %q", want)
 		}
@@ -69,7 +70,7 @@ func TestMenuFourOptions(t *testing.T) {
 
 	// Invalid key shows updated hint.
 	m, _ = updateModel(m, keyRunes("x"))
-	if !strings.Contains(m.MenuHint(), "1, 2, 3 or 4") {
+	if !strings.Contains(m.MenuHint(), "1-5") {
 		t.Fatalf("unexpected hint: %q", m.MenuHint())
 	}
 
@@ -90,17 +91,24 @@ func TestMenuFourOptions(t *testing.T) {
 	}
 	m, _ = updateModel(m, keyType(tea.KeyEsc))
 
-	// 3 -> Alarm -> Esc -> Menu
+	// 3 -> Pomodoro (auto-switches to Crimson theme) -> Esc -> Menu
 	m, _ = updateModel(m, keyRunes("3"))
+	if m.Screen() != ScreenPomodoro || m.Theme() != ui.ThemeCrimson {
+		t.Fatalf("expected ScreenPomodoro with ThemeCrimson, got screen=%v theme=%v", m.Screen(), m.Theme())
+	}
+	m, _ = updateModel(m, keyType(tea.KeyEsc))
+
+	// 4 -> Alarm -> Esc -> Menu
+	m, _ = updateModel(m, keyRunes("4"))
 	if m.Screen() != ScreenAlarm {
 		t.Fatalf("expected ScreenAlarm")
 	}
 	m, _ = updateModel(m, keyType(tea.KeyEsc))
 
-	// 4 -> Quit
-	_, cmd := updateModel(m, keyRunes("4"))
+	// 5 -> Quit
+	_, cmd := updateModel(m, keyRunes("5"))
 	if !isQuit(cmd) {
-		t.Fatalf("expected 4 to quit")
+		t.Fatalf("expected 5 to quit")
 	}
 }
 
@@ -203,7 +211,7 @@ func TestAlarmWorkflow(t *testing.T) {
 	})
 
 	// Enter Alarm screen and edit time to 10:02.
-	m, _ = updateModel(m, keyRunes("3"))
+	m, _ = updateModel(m, keyRunes("4"))
 	m, _ = updateModel(m, keyRunes("e"))
 	if !m.AlarmEditing() {
 		t.Fatalf("expected AlarmEditing=true")
@@ -296,7 +304,7 @@ func TestParseOptionsAlarmAndSounds(t *testing.T) {
 		t.Fatalf("expected error for missing --sound file")
 	}
 
-	for _, name := range []string{"midnight", "teal", "luna"} {
+	for _, name := range []string{"midnight", "teal", "luna", "crimson"} {
 		got, err := ParseOptions([]string{"--theme", name}, func(string) string { return "" }, nil)
 		if err != nil {
 			t.Fatalf("ParseOptions(--theme %s) unexpected error: %v", name, err)
@@ -304,6 +312,14 @@ func TestParseOptionsAlarmAndSounds(t *testing.T) {
 		if string(got.Theme) != name {
 			t.Fatalf("ParseOptions(--theme %s) got %q", name, got.Theme)
 		}
+	}
+
+	got, err := ParseOptions([]string{"--sessions", "6"}, func(string) string { return "" }, nil)
+	if err != nil || got.Sessions != 6 {
+		t.Fatalf("ParseOptions(--sessions 6) = (%d, %v)", got.Sessions, err)
+	}
+	if _, err := ParseOptions([]string{"--sessions", "0"}, func(string) string { return "" }, nil); err == nil {
+		t.Fatalf("expected error for --sessions 0")
 	}
 }
 
@@ -321,7 +337,75 @@ func TestThemeCycling(t *testing.T) {
 		t.Fatalf("expected ThemeLuna after 2nd toggle, got %q", m.Theme())
 	}
 	m, _ = updateModel(m, keyRunes("t"))
+	if m.Theme() != ui.ThemeCrimson {
+		t.Fatalf("expected ThemeCrimson after 3rd toggle, got %q", m.Theme())
+	}
+	m, _ = updateModel(m, keyRunes("t"))
 	if m.Theme() != ui.ThemeMidnight {
-		t.Fatalf("expected ThemeMidnight after 3rd toggle, got %q", m.Theme())
+		t.Fatalf("expected ThemeMidnight after 4th toggle, got %q", m.Theme())
+	}
+}
+
+func TestPomodoroAutoCrimsonAndWorkflow(t *testing.T) {
+	fc := newFakeClock(time.Date(2026, 12, 27, 22, 0, 0, 0, time.UTC))
+	var bellBuf bytes.Buffer
+	m := New(Config{
+		Theme:   ui.ThemeTeal,
+		Now:     fc.Now,
+		Bell:    true,
+		BellOut: &bellBuf,
+	})
+
+	// Selecting Pomodoro auto-switches to Crimson theme.
+	m, _ = updateModel(m, keyRunes("3"))
+	if m.Screen() != ScreenPomodoro || m.Theme() != ui.ThemeCrimson {
+		t.Fatalf("expected auto-switch to ThemeCrimson, got %v", m.Theme())
+	}
+
+	// Theme remains changeable inside Pomodoro.
+	m, _ = updateModel(m, keyRunes("t"))
+	if m.Theme() != ui.ThemeMidnight {
+		t.Fatalf("expected ThemeMidnight after pressing t in Pomodoro, got %v", m.Theme())
+	}
+
+	// Configure 2 sessions via 'c'.
+	m, _ = updateModel(m, keyRunes("c"))
+	if !m.PomodoroEditing() {
+		t.Fatalf("expected PomodoroEditing=true")
+	}
+	m, _ = updateModel(m, keyRunes("2"))
+	m, _ = updateModel(m, keyType(tea.KeyEnter))
+	if m.PomodoroEditing() || m.PomodoroSessions() != 2 {
+		t.Fatalf("expected 2 sessions configured, editing=%v sessions=%d", m.PomodoroEditing(), m.PomodoroSessions())
+	}
+
+	// Start, finish focus 1 -> transitions to 5m rest and rings bell.
+	m, _ = updateModel(m, keyType(tea.KeySpace))
+	if m.PomodoroState() != pomodoro.StateRunning {
+		t.Fatalf("expected running pomodoro")
+	}
+	fc.Advance(pomodoro.FocusDuration)
+	var cmd tea.Cmd
+	m, cmd = updateModel(m, pomoTickMsg{gen: m.pomoGen})
+	if m.PomodoroStep().Kind != pomodoro.KindBreak || m.PomodoroStep().Session != 1 {
+		t.Fatalf("expected transition to session 1 rest, got %+v", m.PomodoroStep())
+	}
+	if cmd == nil {
+		t.Fatalf("expected sound + next tick cmd")
+	}
+
+	// Skip to session 2 focus via 'n'.
+	m, _ = updateModel(m, keyRunes("n"))
+	if m.PomodoroStep().Kind != pomodoro.KindFocus || m.PomodoroStep().Session != 2 {
+		t.Fatalf("expected skip to session 2 focus, got %+v", m.PomodoroStep())
+	}
+
+	// Finish focus 2 & rest 2 -> complete.
+	fc.Advance(pomodoro.FocusDuration)
+	m, _ = updateModel(m, pomoTickMsg{gen: m.pomoGen})
+	fc.Advance(pomodoro.BreakDuration)
+	m, _ = updateModel(m, pomoTickMsg{gen: m.pomoGen})
+	if m.PomodoroState() != pomodoro.StateComplete {
+		t.Fatalf("expected StateComplete, got %v", m.PomodoroState())
 	}
 }

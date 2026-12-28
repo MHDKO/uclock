@@ -48,6 +48,7 @@ func run(args []string) int {
 	model := app.New(app.Config{
 		Theme:       opts.Theme,
 		Duration:    opts.Duration,
+		Sessions:    opts.Sessions,
 		Bell:        opts.Bell,
 		Sound:       opts.Sound,
 		AlarmSound:  opts.AlarmSound,

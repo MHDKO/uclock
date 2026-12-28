@@ -22,6 +22,9 @@ func TestParseAndCycleThemes(t *testing.T) {
 		{"deep-teal", ThemeTeal, true},
 		{"luna", ThemeLuna, true},
 		{"light", ThemeLuna, true},
+		{"crimson", ThemeCrimson, true},
+		{"red", ThemeCrimson, true},
+		{"pomodoro", ThemeCrimson, true},
 		{"neon", "", false},
 	}
 	for _, tc := range cases {
@@ -37,8 +40,11 @@ func TestParseAndCycleThemes(t *testing.T) {
 	if got := ThemeTeal.Toggle(); got != ThemeLuna {
 		t.Fatalf("Teal -> %q, want luna", got)
 	}
-	if got := ThemeLuna.Toggle(); got != ThemeMidnight {
-		t.Fatalf("Luna -> %q, want midnight", got)
+	if got := ThemeLuna.Toggle(); got != ThemeCrimson {
+		t.Fatalf("Luna -> %q, want crimson", got)
+	}
+	if got := ThemeCrimson.Toggle(); got != ThemeMidnight {
+		t.Fatalf("Crimson -> %q, want midnight", got)
 	}
 }
 
@@ -125,7 +131,7 @@ func checkExactFrame(t *testing.T, label string, w, h int, out string) {
 }
 
 func TestAllScreensBoundsAcrossThemesAndSizes(t *testing.T) {
-	themes := []ThemeName{ThemeMidnight, ThemeTeal, ThemeLuna}
+	themes := []ThemeName{ThemeMidnight, ThemeTeal, ThemeLuna, ThemeCrimson}
 	sizes := []struct{ w, h int }{
 		{24, 9},
 		{44, 14},
@@ -137,8 +143,9 @@ func TestAllScreensBoundsAcrossThemesAndSizes(t *testing.T) {
 	menuItems := []MenuItem{
 		{Number: "1", Label: "Clock", Desc: "Local time & date"},
 		{Number: "2", Label: "Timer", Desc: "Study countdown"},
-		{Number: "3", Label: "Alarm", Desc: "Scheduled alert"},
-		{Number: "4", Label: "Quit", Desc: "Exit uclock"},
+		{Number: "3", Label: "Pomodoro", Desc: "25m focus / 5m rest"},
+		{Number: "4", Label: "Alarm", Desc: "Scheduled alert"},
+		{Number: "5", Label: "Quit", Desc: "Exit uclock"},
 	}
 
 	for _, themeName := range themes {
@@ -207,6 +214,51 @@ func TestAllScreensBoundsAcrossThemesAndSizes(t *testing.T) {
 					})
 					checkExactFrame(t, "alarm/"+string(themeName), sz.w, sz.h, out)
 				}
+
+				for _, ph := range []PomodoroPhase{PomoIdle, PomoFocus, PomoBreak, PomoPaused, PomoComplete} {
+					out := RenderPomodoro(s, PomodoroView{
+						Width:             sz.w,
+						Height:            sz.h,
+						Time:              "25:00",
+						Fraction:          0.65,
+						Phase:             ph,
+						PausedKind:        "FOCUS",
+						CurrentSession:    2,
+						TotalSessions:     4,
+						CompletedSessions: 1,
+						SoundLabel:        "bell.oga",
+						Help: []HelpKey{
+							{Key: "space", Desc: "pause"},
+							{Key: "c", Desc: "sessions"},
+							{Key: "n", Desc: "skip"},
+							{Key: "q", Desc: "quit"},
+						},
+					})
+					checkExactFrame(t, "pomodoro/"+string(themeName), sz.w, sz.h, out)
+				}
+				pomoLarge := RenderPomodoro(s, PomodoroView{
+					Width:             sz.w,
+					Height:            sz.h,
+					Time:              "05:00",
+					Fraction:          1.0,
+					Phase:             PomoBreak,
+					CurrentSession:    14,
+					TotalSessions:     16,
+					CompletedSessions: 13,
+					SoundLabel:        "BELL",
+					Help:              []HelpKey{{Key: "space", Desc: "pause"}, {Key: "q", Desc: "quit"}},
+				})
+				checkExactFrame(t, "pomodoro-many/"+string(themeName), sz.w, sz.h, pomoLarge)
+				pomoEdit := RenderPomodoro(s, PomodoroView{
+					Width:        sz.w,
+					Height:       sz.h,
+					Editing:      true,
+					EditText:     "4",
+					EditFresh:    true,
+					PreviewTotal: "4 × (25M FOCUS + 5M REST) · 2H 00M",
+					Help:         []HelpKey{{Key: "enter", Desc: "set"}, {Key: "esc", Desc: "cancel"}},
+				})
+				checkExactFrame(t, "pomodoro-edit/"+string(themeName), sz.w, sz.h, pomoEdit)
 
 				for _, sv := range []SoundView{
 					{Title: "TIMER SOUND", Path: ""},

@@ -2,7 +2,7 @@
 
 # ◎ uclock
 
-**A minimalist terminal clock, study timer, and alarm built with Go, Bubble Tea, and Lip Gloss.**
+**A minimalist terminal clock, study timer, Pomodoro runner, and alarm built with Go, Bubble Tea, and Lip Gloss.**
 
 [![Go](https://img.shields.io/badge/Go-1.27+-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
 [![Bubble Tea](https://img.shields.io/badge/TUI-Bubble%20Tea-54ACBF?style=flat-square)](https://github.com/charmbracelet/bubbletea)
@@ -19,27 +19,29 @@
 
 ## Overview
 
-`uclock` is a lightweight, keyboard-driven terminal utility designed for quiet focus. It pairs a clean three-zone instrument frame (`◎ uclock` header rail, open focal stage, and subtle keycap footer) with sculpted digital typography, a thin segmented progress indicator, custom audio alerts, and three curated color themes.
+`uclock` is a lightweight, keyboard-driven terminal utility designed for quiet focus. It pairs a clean three-zone instrument frame (`◎ uclock` header rail, open focal stage, and subtle keycap footer) with sculpted digital typography, a thin segmented progress indicator, custom audio alerts, and four curated color themes.
 
 ## Features
 
-- **Minimalist Main Menu** — Fast number-key navigation (`1–4`) plus arrow/`j`/`k` cursor movement with subtle full-width surface highlighting.
+- **Minimalist Main Menu** — Fast number-key navigation (`1–5`) plus arrow/`j`/`k` cursor movement with subtle full-width surface highlighting.
 - **Digital Clock** — Local timezone `HH:MM:SS` in sculpted 5-row chamfered typography, automatically scaling down to a 3-row compact font or plain bold type on narrow/short terminals.
 - **Drift-Free Study Timer** — 25-minute default countdown (configurable `1–999` minutes inline via `d`), thin segmented progress bar with percentage readout, phase indicators (`READY`, `FOCUS`, `PAUSED`, `TIME'S UP`), and deadline-based accuracy.
+- **Pomodoro Mode** — Choose `1–24` sessions (`c`) to automatically generate alternating **25-minute focus** and **5-minute rest** intervals, with session progress dots (`● ○ ○ ○`), live total-time preview while editing, step skipping (`n`), custom transition sound (`s`), and automatic switching to the **Crimson** red theme (still freely changeable with `t`).
 - **Wall-Clock Alarm** — 24-hour alarm scheduling (`e`, accepts `HH:MM`, `H:MM`, and `HHMM`) with automatic next-day rollover, background ticking across screens, 5-minute snooze (`z`), and instant dismiss (`Space`/`Enter`).
-- **Custom Sound Playback** — Set independent audio files for the Timer and Alarm via the inline editor (`s`), with `Ctrl+P` live test, `Ctrl+U` clear, tilde expansion, quote stripping, and automatic fallback to the terminal bell.
-- **Three Built-In Themes** — Cycle between **Midnight Ocean**, **Deep Teal**, and **Luna** anytime with `t`.
+- **Custom Sound Playback** — Set independent audio files for Timer, Pomodoro, and Alarm via the inline editor (`s`), with `Ctrl+P` live test, `Ctrl+U` clear, tilde expansion, quote stripping, and automatic fallback to the terminal bell.
+- **Four Built-In Themes** — Cycle between **Midnight Ocean**, **Deep Teal**, **Luna**, and **Crimson** anytime with `t`.
 - **Reliable & Clean** — Zero background busy loops, graceful alternate-screen restoration on exit or `Ctrl+C`, and automatic subprocess cleanup when stopping audio.
 
 ## Themes & Previews
 
-Press `t` anywhere (outside the sound path editor) to switch themes live, or launch directly with `--theme`.
+Press `t` anywhere (outside the sound path editor) to cycle themes live, or launch directly with `--theme`. Entering **Pomodoro** automatically switches to **Crimson**, and you can still press `t` to pick any other theme.
 
 | Theme | Flag | Background | Surface | Primary | Accent | Secondary |
 | --- | --- | --- | --- | --- | --- | --- |
 | **Midnight Ocean** *(default)* | `--theme midnight` | `#011C40` | `#023859` | `#A7EBF2` | `#54ACBF` | `#26658C` |
 | **Deep Teal** *(dark)* | `--theme teal` | `#111827` | `#1F2937` | `#F8FAFC` | `#2DD4BF` | `#0D9488` |
 | **Luna** *(light)* | `--theme luna` | `#F2FAFC` | `#A7EBF2` | `#011C40` | `#54ACBF` | `#26658C` |
+| **Crimson** *(Pomodoro default)* | `--theme crimson` | `#1A080C` | `#331018` | `#FFF1F2` | `#F43F5E` | `#E07A8B` |
 
 ### Clock — Midnight Ocean
 
@@ -51,6 +53,12 @@ Press `t` anywhere (outside the sound path editor) to switch themes live, or lau
 
 <p align="center">
   <img src="assets/preview-timer.svg" alt="uclock study timer in Deep Teal theme" width="682" />
+</p>
+
+### Pomodoro — Crimson
+
+<p align="center">
+  <img src="assets/preview-pomodoro.svg" alt="uclock pomodoro mode in Crimson theme" width="682" />
 </p>
 
 ### Alarm — Luna (Light)
@@ -90,8 +98,10 @@ make install # install into $GOBIN / ~/go/bin
 ./uclock                                        # Midnight Ocean (default)
 ./uclock --theme teal                           # Deep Teal dark theme
 ./uclock --theme luna                           # Luna light theme
+./uclock --theme crimson                        # Crimson red theme
 ./uclock --duration 45                          # Start timer at 45 minutes
-./uclock --sound /path/to/chime.oga             # Custom timer sound
+./uclock --sessions 6                           # Set Pomodoro to 6 sessions (25m/5m)
+./uclock --sound /path/to/chime.oga             # Custom timer & Pomodoro sound
 ./uclock --alarm 07:30                          # Arm an alarm on startup
 ./uclock --alarm-sound /path/to/alarm.mp3       # Custom alarm sound
 ./uclock --no-bell                              # Disable fallback terminal bell
@@ -103,10 +113,11 @@ CLI flags take precedence over environment variables.
 
 | Variable | Description |
 | --- | --- |
-| `UCLOCK_THEME` | Default theme: `midnight`, `teal`, or `luna` |
+| `UCLOCK_THEME` | Default theme: `midnight`, `teal`, `luna`, or `crimson` |
 | `UCLOCK_DURATION` | Default study timer length in minutes (`1–999`) |
-| `UCLOCK_SOUND` | Default custom audio file path for the timer |
-| `UCLOCK_ALARM_SOUND` | Default custom audio file path for the alarm |
+| `UCLOCK_SESSIONS` | Default Pomodoro session count (`1–24`) |
+| `UCLOCK_SOUND` | Default custom audio file path for Timer and Pomodoro |
+| `UCLOCK_ALARM_SOUND` | Default custom audio file path for Alarm |
 | `UCLOCK_BELL` | `off`, `0`, or `false` disables the fallback terminal bell |
 | `NO_COLOR` | Disables ANSI colors while keeping UTF-8 glyphs |
 
@@ -114,9 +125,10 @@ CLI flags take precedence over environment variables.
 
 | Screen | Controls |
 | --- | --- |
-| **Main Menu** | `1–4` select · `↑`/`↓` or `j`/`k` move · `Enter` open · `t` cycle theme · `Esc` / `q` quit |
+| **Main Menu** | `1–5` select · `↑`/`↓` or `j`/`k` move · `Enter` open · `t` cycle theme · `Esc` / `q` quit |
 | **Clock** | `Esc` back · `t` cycle theme · `q` quit |
 | **Study Timer** | `Space` start/pause/restart · `d` set duration · `s` custom sound · `r` reset · `Esc` back · `t` cycle theme · `q` quit |
+| **Pomodoro** | `Space` start/pause/restart · `c` set sessions (`1–24`) · `n` skip step · `s` custom sound · `r` reset · `Esc` back · `t` cycle theme · `q` quit |
 | **Alarm** | `Space` arm/disarm · `e` set time · `s` custom sound · `z` snooze 5m (when ringing) · `Esc` back · `t` cycle theme · `q` quit |
 | **Sound Editor** | Type or paste path · `Ctrl+P` test sound · `Ctrl+U` clear · `Enter` save · `Esc` cancel |
 
@@ -131,11 +143,13 @@ uclock/
 │   ├── preview-alarm.svg
 │   ├── preview-clock.svg
 │   ├── preview-menu.svg
+│   ├── preview-pomodoro.svg
 │   └── preview-timer.svg
 ├── internal/
 │   ├── alarm/                    # Wall-clock alarm state machine & tests
 │   ├── app/                      # Root Bubble Tea model, flags, & tests
 │   ├── clock/                    # Local time snapshots & second alignment
+│   ├── pomodoro/                 # Multi-session 25m/5m Pomodoro runner & tests
 │   ├── sound/                    # Audio validation, player lookup, & tests
 │   ├── timer/                    # Drift-free study countdown timer
 │   └── ui/                       # Semantic themes, typography, frame, & views
